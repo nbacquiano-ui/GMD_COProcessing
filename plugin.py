@@ -12,7 +12,7 @@ Menu layout:
 
 import os
 
-from qgis.PyQt.QtCore import Qt, QUrl
+from qgis.PyQt.QtCore import QObject, QTimer, Qt, QUrl, pyqtSignal
 from qgis.PyQt.QtGui import QDesktopServices
 from qgis.PyQt.QtWidgets import QAction, QMenu
 
@@ -22,6 +22,11 @@ MENU_TITLE = "&GMD CO Processing"
 # Scripts listed directly under the GMD CO Processing menu instead of inside their group submenu
 TOP_LEVEL_SCRIPTS = ("mbi_coverage_selector.py", "national_mbi_checker.py")
 HELP_URL ="https://github.com/GMD-Repository/GMD_COProcessing#readme"
+
+
+class _GSheetSyncBridge(QObject):
+    """Thread-safe signal bridge so background Google Sheets sync can notify QGIS on the main thread."""
+    synced = pyqtSignal(int, int)
 
 
 class GMDCOProcessingPlugin:
@@ -36,6 +41,8 @@ class GMDCOProcessingPlugin:
         self.help_action = None
         self._tools_end = None       # separator after the tool groups
         self._tool_actions = []      # group submenus, rebuilt every time the menu opens
+        self._gsheet_bridge = None
+        self._gsheet_timer = None
 
     def initGui(self):  # noqa: N802 (QGIS API name)
         from .ui.dock_widget import GMDCOProcessingDock
@@ -118,6 +125,43 @@ class GMDCOProcessingPlugin:
         self.help_action.triggered.connect(lambda: QDesktopServices.openUrl(QUrl(HELP_URL)))
         self.iface.pluginHelpMenu().addAction(self.help_action)
 
+        # ---- QGIS-wide background auto-sender for pending MBI Google Sheet uploads
+        self._gsheet_bridge = _GSheetSyncBridge(main_window)
+        self._gsheet_bridge.synced.connect(self._on_gsheet_bg_synced)
+        self._gsheet_timer = QTimer(main_window)
+        self._gsheet_timer.setInterval(30_000)
+        self._gsheet_timer.timeout.connect(self._flush_pending_gsheet_bg)
+        self._gsheet_timer.start()
+        QTimer.singleShot(5_000, self._flush_pending_gsheet_bg)
+
+    def _flush_pending_gsheet_bg(self):
+        try:
+            from .gmd_processing_tools import _mbi_gsheet
+        except Exception:
+            return
+        n_batches, _ = _mbi_gsheet.pending_counts()
+        if n_batches == 0:
+            return
+        bridge = self._gsheet_bridge
+
+        def _on_done(sent_batches, sent_rows, _err):
+            if sent_batches > 0 and bridge is not None:
+                try:
+                    bridge.synced.emit(sent_batches, sent_rows)
+                except RuntimeError:
+                    pass
+
+        _mbi_gsheet.flush_pending_async(on_done=_on_done)
+
+    def _on_gsheet_bg_synced(self, sent_batches, sent_rows):
+        try:
+            self.iface.messageBar().pushSuccess(
+                "MBI Coverage Selector",
+                f"Auto-sent {sent_rows:,} pending row(s) ({sent_batches} queued save(s)) to Google Sheets ('Responses').",
+            )
+        except Exception:
+            pass
+
     # ------------------------------------------------------------ tool menus
     def _rebuild_tool_menus(self):
         """One submenu per group, rebuilt on open so new or edited scripts show up immediately."""
@@ -194,6 +238,14 @@ class GMDCOProcessingPlugin:
         self.dock.new_script()
 
     def unload(self):
+        if self._gsheet_timer is not None:
+            self._gsheet_timer.stop()
+            self._gsheet_timer.deleteLater()
+            self._gsheet_timer = None
+        if self._gsheet_bridge is not None:
+            self._gsheet_bridge.deleteLater()
+            self._gsheet_bridge = None
+
         if self.help_action is not None:
             self.iface.pluginHelpMenu().removeAction(self.help_action)
             self.help_action.deleteLater()
