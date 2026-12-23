@@ -2407,14 +2407,23 @@ def make_panel_class():
             from qgis.core import QgsSingleSymbolRenderer
             layer.setRenderer(QgsSingleSymbolRenderer(sym))
 
-        def _build_clipped_layer(self, crs, name=CLIPPED_LAYER_NAME, include_pending=False):
+        def _build_clipped_layer(self, crs, name=CLIPPED_LAYER_NAME, include_pending=False, for_save=False, saved_at=None):
             """Memory layer of every Covered and Not-Covered MBI–EA cut, copying all original
             MBI attributes plus the EA's Barangay, EA, area, share, and coverage_status.
             When include_pending=True (for live map previews), uncovered MBI remainders are
-            also included in each MBI's unique hatched color."""
+            also included in each MBI's unique hatched color.
+            When for_save=True, the original 'geocode' column is renamed to 'old_geocode',
+            the assigned EA column is saved as 'geocode', and 'saved_at' records the save date/time."""
             uri = "MultiPolygon" + (f"?crs={crs.authid()}" if crs.authid() else "")
             out = QgsVectorLayer(uri, name, "memory")
             out.setCrs(crs)
+
+            assigned_field_name = "geocode" if for_save else ASSIGNED_EA_FIELD
+            saved_at_val = (saved_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")) if for_save else None
+            has_old_geocode = (
+                self.mbi_fields is not None
+                and any(fld.name().lower() == "old_geocode" for fld in self.mbi_fields)
+            )
 
             # Copy original MBI fields (skipping 'fid' so GPKG doesn't clash on primary key)
             base_fields = []
@@ -2423,17 +2432,32 @@ def make_panel_class():
             if self.mbi_fields is not None:
                 for idx, fld in enumerate(self.mbi_fields):
                     low = fld.name().lower()
-                    if low == "fid" or low in existing_low:
+                    if low == "fid":
+                        continue
+                    if for_save and low == ASSIGNED_EA_FIELD.lower():
+                        continue
+                    if for_save and low == "geocode":
+                        if has_old_geocode or "old_geocode" in existing_low:
+                            continue
+                        nf = QgsField(fld)
+                        nf.setName("old_geocode")
+                        base_fields.append(nf)
+                        base_src_indices.append(idx)
+                        existing_low.add("old_geocode")
+                        continue
+                    if low in existing_low:
                         continue
                     base_fields.append(QgsField(fld))
                     base_src_indices.append(idx)
                     existing_low.add(low)
 
             extra_defs = [
-                (ASSIGNED_EA_FIELD, QVariant.String),
+                (assigned_field_name, QVariant.String),
                 (STATUS_FIELD, QVariant.String),
                 ("remarks", QVariant.String),
             ]
+            if for_save:
+                extra_defs.append(("saved_at", QVariant.String))
             out_fields = list(base_fields)
             for ename, etype in extra_defs:
                 if ename.lower() not in existing_low:
@@ -2469,10 +2493,12 @@ def make_panel_class():
                             attrs[out_i] = src[src_i]
                 is_cov = (status == STATUS_COVERED)
                 updates = {
-                    ASSIGNED_EA_FIELD.lower(): h.ea_geocode,
+                    assigned_field_name.lower(): h.ea_geocode,
                     STATUS_FIELD.lower(): status,
                     "remarks": (self.mbi_remarks.get(h.mbi_key) or "").strip() or None,
                 }
+                if for_save:
+                    updates["saved_at"] = saved_at_val
                 if "ea_role" in name_to_idx:
                     updates["ea_role"] = "Covers" if is_cov else "Releases"
                 for k, v in updates.items():
@@ -2508,10 +2534,12 @@ def make_panel_class():
                         if src_i < len(src):
                             attrs[out_i] = src[src_i]
                 updates = {
-                    ASSIGNED_EA_FIELD.lower(): None,
+                    assigned_field_name.lower(): None,
                     STATUS_FIELD.lower(): STATUS_NOT_COVERED if remark else STATUS_PENDING,
                     "remarks": remark,
                 }
+                if for_save:
+                    updates["saved_at"] = saved_at_val
                 for k, v in updates.items():
                     if k in name_to_idx:
                         attrs[name_to_idx[k]] = v
@@ -3024,7 +3052,10 @@ def make_panel_class():
 
                 # 1. Build and write only the single final layer with the file name itself
                 #    (no separate layer name or group name)
-                cuts_layer = self._build_clipped_layer(layer.crs(), name=file_stem)
+                saved_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                cuts_layer = self._build_clipped_layer(
+                    layer.crs(), name=file_stem, for_save=True, saved_at=saved_at
+                )
                 opts = QgsVectorFileWriter.SaveVectorOptions()
                 opts.driverName = "GPKG"
                 opts.layerName = file_stem
@@ -3038,8 +3069,8 @@ def make_panel_class():
                     w = csv.writer(fh)
                     w.writerow([
                         "mbi_fid", "case_uuid", "mbi_type", "mbi_level",
-                        "ea_barangay", "ea_code", "assigned_ea",
-                        "coverage_status", "remarks",
+                        "ea_barangay", "ea_code", "geocode",
+                        "coverage_status", "remarks", "saved_at",
                     ])
                     for h in self.hits.values():
                         rem_txt = (self.mbi_remarks.get(h.mbi_key) or "").strip()
@@ -3052,7 +3083,7 @@ def make_panel_class():
                         w.writerow([
                             h.mbi_fid, h.mbi_uuid, h.mbi_type, h.mbi_level,
                             h.bgy_val, h.ea_val, h.ea_geocode,
-                            status_txt, rem_txt,
+                            status_txt, rem_txt, saved_at,
                         ])
 
                 # 3. Replace temporary memory layers with the single saved final layer in QGIS

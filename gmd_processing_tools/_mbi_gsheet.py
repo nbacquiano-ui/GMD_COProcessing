@@ -25,7 +25,7 @@ GSHEET_SUBMITTED_PATH = os.path.join(
 GSHEET_COLUMNS = (
     "fid",
     "case_uuid",
-    "geocode",
+    "old_geocode",
     "region",
     "province",
     "city_mun",
@@ -36,14 +36,16 @@ GSHEET_COLUMNS = (
     "count_involved_areas",
     "num_bldg_pts",
     "est_hhcount",
-    "assigned_ea",
+    "geocode",
     "coverage_status",
     "remarks",
+    "saved_at",
 )
 GSHEET_COL_ALIASES = {
     "case_uuid": ("case_uuid", "map_uuid", "uuid"),
     "involved_brgys": ("involved_brgys", "involved_bgys"),
     "count_involved_areas": ("count_involved_areas", "count_involved_area", "ount_involved_area"),
+    "saved_at": ("saved_at", "date_time", "timestamp"),
 }
 
 _QUEUE_LOCK = threading.Lock()
@@ -63,8 +65,14 @@ def json_val(val):
 
 
 def build_rows_from_layer(cuts_layer):
-    """Extract ONLY the 16 columns used by the 'Responses' Google Sheet."""
+    """Extract ONLY the 17 columns used by the 'Responses' Google Sheet."""
     fields = cuts_layer.fields()
+    field_names_low = {fld.name().lower() for fld in fields}
+    legacy_schema = (
+        "assigned_ea" in field_names_low
+        and "old_geocode" not in field_names_low
+    )
+    fallback_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     rows = []
     for idx, feat in enumerate(cuts_layer.getFeatures(), start=1):
         raw = {"fid": idx}
@@ -75,6 +83,10 @@ def build_rows_from_layer(cuts_layer):
                 raw["fid"] = val
             else:
                 raw[key] = val
+
+        if legacy_schema:
+            raw["old_geocode"] = raw.get("geocode", "")
+            raw["geocode"] = raw.get("assigned_ea", "")
 
         row = {}
         for col in GSHEET_COLUMNS:
@@ -87,6 +99,8 @@ def build_rows_from_layer(cuts_layer):
             row[col] = val
         # Keep singular alias for column K only in case sheet header is 'count_involved_area'
         row["count_involved_area"] = row.get("count_involved_areas", "")
+        if not row.get("saved_at"):
+            row["saved_at"] = fallback_ts
         rows.append(row)
     return rows
 
@@ -148,8 +162,10 @@ def pending_counts():
 
 
 def rows_fingerprint(rows):
-    """Stable content hash of the rows being submitted (detects exact duplicates)."""
-    canonical = json.dumps(rows, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    """Stable content hash of the rows being submitted (detects exact duplicates,
+    ignoring timestamp-only differences in saved_at)."""
+    stripped = [{k: v for k, v in r.items() if k != "saved_at"} for r in rows]
+    canonical = json.dumps(stripped, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
