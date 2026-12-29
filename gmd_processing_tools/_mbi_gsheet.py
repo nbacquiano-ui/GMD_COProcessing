@@ -5,6 +5,7 @@ Used by both _mbi_preview.py (when saving) and plugin.py (QGIS-wide background a
 so pending uploads still go through even after the MBI Coverage Selector window is closed).
 """
 
+import getpass
 import hashlib
 import json
 import os
@@ -40,6 +41,8 @@ GSHEET_COLUMNS = (
     "coverage_status",
     "remarks",
     "saved_at",
+    "submitted_by",
+    "source_file",
 )
 GSHEET_COL_ALIASES = {
     "case_uuid": ("case_uuid", "map_uuid", "uuid"),
@@ -47,6 +50,7 @@ GSHEET_COL_ALIASES = {
     "count_involved_areas": ("count_involved_areas", "count_involved_area", "ount_involved_area"),
     "saved_at": ("saved_at", "date_time", "timestamp"),
 }
+_FINGERPRINT_IGNORE_COLS = frozenset({"saved_at", "submitted_by", "source_file"})
 
 _QUEUE_LOCK = threading.Lock()
 _SYNC_LOCK = threading.Lock()
@@ -64,8 +68,15 @@ def json_val(val):
     return "" if s == "NULL" else s
 
 
-def build_rows_from_layer(cuts_layer):
-    """Extract ONLY the 17 columns used by the 'Responses' Google Sheet."""
+def default_submitted_by():
+    try:
+        return getpass.getuser() or ""
+    except Exception:
+        return ""
+
+
+def build_rows_from_layer(cuts_layer, submitted_by="", source_file=""):
+    """Extract ONLY the 19 columns used by the 'Responses' Google Sheet."""
     fields = cuts_layer.fields()
     field_names_low = {fld.name().lower() for fld in fields}
     legacy_schema = (
@@ -73,6 +84,8 @@ def build_rows_from_layer(cuts_layer):
         and "old_geocode" not in field_names_low
     )
     fallback_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    submitter = (submitted_by or "").strip() or default_submitted_by()
+    src_file = (source_file or "").strip()
     rows = []
     for idx, feat in enumerate(cuts_layer.getFeatures(), start=1):
         raw = {"fid": idx}
@@ -101,6 +114,10 @@ def build_rows_from_layer(cuts_layer):
         row["count_involved_area"] = row.get("count_involved_areas", "")
         if not row.get("saved_at"):
             row["saved_at"] = fallback_ts
+        if submitter:
+            row["submitted_by"] = submitter
+        if src_file:
+            row["source_file"] = src_file
         rows.append(row)
     return rows
 
@@ -163,8 +180,8 @@ def pending_counts():
 
 def rows_fingerprint(rows):
     """Stable content hash of the rows being submitted (detects exact duplicates,
-    ignoring timestamp-only differences in saved_at)."""
-    stripped = [{k: v for k, v in r.items() if k != "saved_at"} for r in rows]
+    ignoring metadata-only differences in saved_at, submitted_by, and source_file)."""
+    stripped = [{k: v for k, v in r.items() if k not in _FINGERPRINT_IGNORE_COLS} for r in rows]
     canonical = json.dumps(stripped, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

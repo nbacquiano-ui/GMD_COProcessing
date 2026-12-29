@@ -57,12 +57,24 @@ HELP_HTML = f"""
         the areas you highlighted on the map.</li>
     <li><b>Check your EA Layers</b> and confirm the <b>Barangay column</b> and <b>EA column</b>.</li>
     <li>Click <b style="color:#2e7d32;">Load Preview</b>. Every MBI is listed with the Barangays and EAs that overlap it.</li>
+    <li>Use the <b>Group by</b> dropdown (<i>MBI → Barangay → EA</i>, <i>City/Mun</i>, <i>Province</i>, or <i>Region</i>),
+        status filter (including <i>Needs EA or Remarks</i> and <i>Partially Covered</i>), and <b>mbi_level</b> filter
+        to focus on specific areas.</li>
     <li><b>Pick who covers each MBI</b> by checking the box beside an EA (or press <b>Space</b> on highlighted rows).
-        If an MBI is large, picking one EA assigns its part and leaves the rest open for another EA or Barangay.</li>
-    <li><b>No EA covers an MBI?</b> Click the <b>note icon</b> in the <b>Remarks</b> column to type a reason.</li>
-    <li>Click <b>Map View</b> to inspect the MBI and its covering EA side by side on the map.</li>
-    <li>Once every MBI has either a covering EA or a Remark, click <b style="color:#2e7d32;">Save Results</b> to save
-        a new map file and spreadsheet.</li>
+        If an MBI is large, picking one EA assigns its part and leaves the rest open for another EA or Barangay.
+        Press <b>Ctrl+Z</b> / <b>Ctrl+Y</b> to undo or redo changes, and <b>F3</b> (<b>Shift+F3</b>) to jump to the
+        next (or previous) unresolved MBI.</li>
+    <li><b>No EA covers an MBI?</b> Click the <b>note icon</b> in the <b>Remarks</b> column to pick a standard preset
+        remark or type your own reason.</li>
+    <li><b>Need to pause mid-way?</b> Click <b>Save Draft</b> to save a <code>.mbi_draft.json</code> file even if some
+        MBIs are still unresolved. Later, load the same layers and click <b>Resume Draft</b>.</li>
+    <li>Once every MBI has either a covering EA or a Remark, click <b style="color:#2e7d32;">Save Results</b> to export
+        a new GeoPackage (<code>.gpkg</code>) and <code>.csv</code> (original <code>geocode</code> is saved as
+        <code>old_geocode</code>, the assigned EA becomes <code>geocode</code>, and <code>saved_at</code> records the
+        date &amp; time). A Geocode QA check warns if any 14-digit geocode is blank or malformed.</li>
+    <li>Enter your name in <b>Submitted by</b> and click <b>Submit to Google Sheets</b> to send your saved
+        <code>.gpkg</code> to the <i>Responses</i> sheet (including <code>saved_at</code>, <code>submitted_by</code>,
+        and <code>source_file</code>). If you are offline, rows are queued automatically and sent once internet returns.</li>
   </ol>
 
   <h3 {_H3}>Map Colors</h3>
@@ -93,6 +105,10 @@ HELP_HTML = f"""
   <table {_TABLE}>
     <tr><td {_TH}>Space</td>
         <td>Check or uncheck the highlighted row(s).</td></tr>
+    <tr><td {_TD}>Ctrl+Z / Ctrl+Y</td>
+        <td>Undo or redo your last EA selection, remark, or draft change.</td></tr>
+    <tr><td {_TD}>F3 / Shift+F3</td>
+        <td>Jump to the next or previous unresolved MBI and zoom the map to it.</td></tr>
     <tr><td {_TD}>Ctrl+C</td>
         <td>Copy the full MBI ID of the selected row(s) to paste into search or documentation.</td></tr>
     <tr><td {_TD}>Double-click</td>
@@ -128,14 +144,21 @@ def _load_module_from(folder, file_name, module_name):
 
 
 def _load_tab_modules():
-    """Load the Preview tab module. It imports _mbi_common at load time, so this folder is on
-    sys.path while loading (taken off again after, unless it was there already) and a stale
-    copy of an edited _mbi_common is dropped from sys.modules first."""
+    """Load the Preview tab module. It imports _mbi_common and _mbi_preview_model at load time,
+    so this folder is on sys.path while loading (taken off again after, unless it was there
+    already) and stale copies of edited helper modules are dropped from sys.modules first."""
     folder = _tools_dir()
     added = folder not in sys.path
     if added:
         sys.path.append(folder)
-    sys.modules.pop(COMMON_MODULE, None)
+    for mod_name in (
+        COMMON_MODULE,
+        "_mbi_preview_model",
+        "GMD_COProcessing.gmd_processing_tools._mbi_preview_model",
+        "_mbi_gsheet",
+        "GMD_COProcessing.gmd_processing_tools._mbi_gsheet",
+    ):
+        sys.modules.pop(mod_name, None)
     try:
         return _load_module(*PREVIEW_MODULE)
     finally:
@@ -148,7 +171,7 @@ def _code_stamp():
     older code is replaced instead of resumed, so code changes show without restarting QGIS."""
     stamp = []
     for name in (os.path.basename(__file__) if "__file__" in globals() else "mbi_coverage_selector.py",
-                 PREVIEW_MODULE[0], COMMON_MODULE + ".py", "_mbi_gsheet.py"):
+                 PREVIEW_MODULE[0], "_mbi_preview_model.py", COMMON_MODULE + ".py", "_mbi_gsheet.py"):
         path = os.path.join(_tools_dir(), name)
         stamp.append(os.path.getmtime(path) if os.path.exists(path) else 0)
     ui_dir = os.path.join(os.path.dirname(_tools_dir()), UI_KIT[0])

@@ -24,8 +24,10 @@ from datetime import datetime
 
 try:
     from GMD_COProcessing.gmd_processing_tools import _mbi_gsheet
+    from GMD_COProcessing.gmd_processing_tools import _mbi_preview_model as _model
 except ImportError:
     import _mbi_gsheet
+    import _mbi_preview_model as _model
 
 from _mbi_common import (
     MBI_CASE_UUID, MBI_LEVEL, MBI_TYPE, MBI_BARANGAY, MBI_CITY_MUN, MBI_GEOCODE,
@@ -35,155 +37,42 @@ from _mbi_common import (
     LEFT_WIDTH, _Cancelled,
 )
 
-DIALOG_NAME = "MBIEAPreviewPanel"
-DIALOG_TITLE = "MBI–EA Preview"
-DIALOG_SUBTITLE = (
-    "See which barangays and EAs overlap your MBI layer, pick who covers each area, and save your results."
-)
-
-# Default candidate field names for auto-detecting Barangay and EA columns on EA layers
-BGY_COLUMN_CANDIDATES = [
-    "barangay", "bgy_name", "brgy_name", "barangay_name", "bgy", "bgy_geocode", "geocode",
-]
-EA_COLUMN_CANDIDATES = [
-    "ea_geocode", "ea_name", "ean", "ea", "name", "geocode",
-]
-EA_GEOCODE_CANDIDATES = ["ea_geocode", "geocode", "ea_geo"]
-PROV_CODE_CANDIDATES = ["prov_code", "province_code", "provcode", "psgc_prov"]
-REGION_COLUMN_CANDIDATES = ["region", "reg_name", "region_name", "reg", "reg_code"]
-PROVINCE_COLUMN_CANDIDATES = ["province", "prov_name", "province_name", "prov", "prov_code"]
-CITY_MUN_COLUMN_CANDIDATES = [
-    "city_mun", "citymun", "mun_name", "city_mun_name", "municipality", "city", "mun", "mun_code",
-]
-
-ASSIGNED_BGY_FIELD = "assigned_bgy"
-ASSIGNED_EA_FIELD = "assigned_ea"
-CLIPPED_LAYER_NAME = "mbi_ea_preview_clipped"
-WHOLE_EA_LAYER_NAME = "mbi_ea_whole_preview"
-EA_STATUS_UNCUT_COV = "Uncut (Covered)"
-EA_STATUS_CUT_COV = "Cut & Covered"
-EA_STATUS_CUT_REL = "Cut (Released MBI)"
-EA_STATUS_PENDING = "Uncut (Pending)"
-STATUS_PENDING = "0_Pending"
-COVERED_COLOR = "#43a047"     # green  — Covered
-UNCOVERED_COLOR = "#e53935"   # red    — Not Covered
-SELECTED_COLOR = "#fbc02d"    # yellow — Selected row on map
-PENDING_COLOR = "#8e24aa"     # purple — MBI still has no EA selected yet
-# Boundary-alignment slivers between barangay MBI polygons and EA layers (e.g. 0.15% along a
-# shared edge) count as fully covered rather than leaving fake '<1% Available' rows.
-PREVIEW_SLIVER_SHARE = 0.005   # 0.5% of MBI area
-
-NO_DATA = (
-    "Choose an MBI Layer, check at least one EA Layer, confirm the Barangay and EA columns, "
-    "then click Load Preview."
-)
-
-
-class IntersectionHit:
-    """One intersecting (MBI feature, EA feature) pair."""
-
-    __slots__ = (
-        "hit_id", "mbi_fid", "mbi_uuid", "mbi_type", "mbi_level", "mbi_area",
-        "ea_uid", "ea_layer_id", "ea_layer_name", "ea_fid",
-        "region_val", "province_val", "city_mun_val", "prov_code", "bgy_val", "ea_val", "ea_geocode",
-        "inter_geom", "inter_area", "ea_geom",
-        "covered", "kept_geom", "kept_area", "avail_geom", "avail_area",
-        "cut_not_cov_geom", "cut_not_cov_area", "can_pick",
-    )
-
-    def __init__(self, hit_id, mbi_fid, mbi_uuid, mbi_type, mbi_level, mbi_area,
-                 ea_uid, ea_layer_id, ea_layer_name, ea_fid,
-                 bgy_val, ea_val, inter_geom, inter_area, ea_geom,
-                 region_val="", province_val="", city_mun_val="", prov_code="", ea_geocode=""):
-        self.hit_id = hit_id
-        self.mbi_fid = mbi_fid
-        self.mbi_uuid = mbi_uuid
-        self.mbi_type = mbi_type
-        self.mbi_level = mbi_level
-        self.mbi_area = mbi_area
-        self.ea_uid = ea_uid
-        self.ea_layer_id = ea_layer_id
-        self.ea_layer_name = ea_layer_name
-        self.ea_fid = ea_fid
-        self.region_val = region_val or "(No Region)"
-        self.province_val = province_val or "(No Province)"
-        self.city_mun_val = city_mun_val or "(No City/Mun)"
-        self.prov_code = prov_code or ""
-        self.bgy_val = bgy_val
-        self.ea_val = ea_val
-        self.ea_geocode = ea_geocode or ea_val
-        self.inter_geom = inter_geom
-        self.inter_area = inter_area
-        self.ea_geom = ea_geom
-        self.covered = False
-        self.kept_geom = None
-        self.kept_area = 0.0
-        self.avail_geom = inter_geom
-        self.avail_area = inter_area
-        self.cut_not_cov_geom = None
-        self.cut_not_cov_area = 0.0
-        self.can_pick = True
-
-    @property
-    def mbi_key(self):
-        return self.mbi_uuid.strip() if self.mbi_uuid and self.mbi_uuid.strip() else f"fid:{self.mbi_fid}"
-
-    @property
-    def share(self):
-        return (self.inter_area / self.mbi_area) if self.mbi_area > 0 else 0.0
-
-    @property
-    def kept_share(self):
-        return (self.kept_area / self.mbi_area) if self.mbi_area > 0 else 0.0
-
-    @property
-    def avail_share(self):
-        return (self.avail_area / self.mbi_area) if self.mbi_area > 0 else 0.0
-
-    @property
-    def mbi_label(self):
-        return self.mbi_uuid.strip() if self.mbi_uuid else f"{self.mbi_type or 'MBI'} #{self.mbi_fid}"
-
-
-class MBIEntry:
-    """One unique MBI (grouped by case_uuid when present; tracks all backing feature IDs)."""
-
-    __slots__ = ("fid", "uuid", "mbi_type", "mbi_level", "side_name", "region", "province",
-                 "city_mun", "prov_code", "geocode", "geom", "area", "hits", "all_fids", "fid_bgy", "fid_attrs")
-
-    def __init__(self, fid, uuid, mbi_type, mbi_level, side_name, geom, area,
-                 region="", province="", city_mun="", prov_code="", geocode=""):
-        self.fid = fid
-        self.uuid = uuid
-        self.mbi_type = mbi_type
-        self.mbi_level = mbi_level
-        self.side_name = side_name
-        self.region = region
-        self.province = province
-        self.city_mun = city_mun
-        self.prov_code = prov_code
-        self.geocode = geocode
-        self.geom = geom
-        self.area = area
-        self.hits = []      # list[IntersectionHit]
-        self.all_fids = [fid]
-        self.fid_bgy = {}   # fid -> barangay name / geocode on that MBI row
-        self.fid_attrs = {} # fid -> list of original attribute values from MBI layer
-
-    @property
-    def label(self):
-        return self.uuid.strip() if self.uuid else f"{self.mbi_type or 'MBI'} #{self.fid}"
-
-
-def _area_text(m2):
-    if m2 <= 0:
-        return "0 m²"
-    return f"{m2 / 10000:,.2f} ha" if m2 >= 10000 else f"{m2:,.1f} m²"
+DIALOG_NAME = _model.DIALOG_NAME
+DIALOG_TITLE = _model.DIALOG_TITLE
+DIALOG_SUBTITLE = _model.DIALOG_SUBTITLE
+BGY_COLUMN_CANDIDATES = _model.BGY_COLUMN_CANDIDATES
+EA_COLUMN_CANDIDATES = _model.EA_COLUMN_CANDIDATES
+EA_GEOCODE_CANDIDATES = _model.EA_GEOCODE_CANDIDATES
+PROV_CODE_CANDIDATES = _model.PROV_CODE_CANDIDATES
+REGION_COLUMN_CANDIDATES = _model.REGION_COLUMN_CANDIDATES
+PROVINCE_COLUMN_CANDIDATES = _model.PROVINCE_COLUMN_CANDIDATES
+CITY_MUN_COLUMN_CANDIDATES = _model.CITY_MUN_COLUMN_CANDIDATES
+ASSIGNED_BGY_FIELD = _model.ASSIGNED_BGY_FIELD
+ASSIGNED_EA_FIELD = _model.ASSIGNED_EA_FIELD
+CLIPPED_LAYER_NAME = _model.CLIPPED_LAYER_NAME
+WHOLE_EA_LAYER_NAME = _model.WHOLE_EA_LAYER_NAME
+EA_STATUS_UNCUT_COV = _model.EA_STATUS_UNCUT_COV
+EA_STATUS_CUT_COV = _model.EA_STATUS_CUT_COV
+EA_STATUS_CUT_REL = _model.EA_STATUS_CUT_REL
+EA_STATUS_PENDING = _model.EA_STATUS_PENDING
+STATUS_PENDING = _model.STATUS_PENDING
+COVERED_COLOR = _model.COVERED_COLOR
+UNCOVERED_COLOR = _model.UNCOVERED_COLOR
+SELECTED_COLOR = _model.SELECTED_COLOR
+PENDING_COLOR = _model.PENDING_COLOR
+PREVIEW_SLIVER_SHARE = _model.PREVIEW_SLIVER_SHARE
+NO_DATA = _model.NO_DATA
+REMARKS_PRESETS = _model.REMARKS_PRESETS
+DRAFT_EXTENSION = _model.DRAFT_EXTENSION
+IntersectionHit = _model.IntersectionHit
+MBIEntry = _model.MBIEntry
+EditHistory = _model.EditHistory
+_area_text = _model._area_text
 
 
 def make_panel_class():
     from qgis.PyQt import QtWidgets
-    from qgis.PyQt.QtCore import QEvent, QTimer, Qt, QVariant, pyqtSignal
+    from qgis.PyQt.QtCore import QEvent, QSettings, QTimer, Qt, QVariant, pyqtSignal
     from qgis.PyQt.QtGui import QBrush, QColor, QIcon, QKeySequence, QPainter, QPixmap
     from qgis.core import (
         QgsApplication,
@@ -345,6 +234,7 @@ def make_panel_class():
             self.mbi_remarks = {}     # mbi_key -> str (per-MBI remark, recorded on all EAs of that MBI)
             self._saved_order = {}    # snapshot of mbi_order last saved to a new GPKG
             self._saved_remarks = {}  # snapshot of mbi_remarks last saved to a new GPKG
+            self._history = EditHistory()
             self._last_saved_path = ""
             self._last_submitted_path = ""
             self._filename_user_edited = False
@@ -503,11 +393,36 @@ def make_panel_class():
             self.show_combo = QtWidgets.QComboBox()
             self.show_combo.addItem("All", "all")
             self.show_combo.addItem("Needs EA or Remarks", "unresolved")
+            self.show_combo.addItem("Partially Covered", "partial")
             self.show_combo.addItem("Covered", "covered")
             self.show_combo.addItem("With Remarks", "remarks")
             self.show_combo.addItem("Multiple Barangays", "multi_bgy")
             self.show_combo.currentIndexChanged.connect(self.apply_filter)
             filters.addWidget(self.show_combo)
+
+            self.level_combo = QtWidgets.QComboBox()
+            self.level_combo.addItem("All Levels", "")
+            self.level_combo.setToolTip("Filter MBIs by mbi_level (e.g. Inter-Barangay, Inter-Municipal).")
+            self.level_combo.currentIndexChanged.connect(self.apply_filter)
+            filters.addWidget(self.level_combo)
+
+            self.next_unresolved_btn = QtWidgets.QToolButton()
+            self.next_unresolved_btn.setText("Next")
+            self.next_unresolved_btn.setToolTip("Jump to next unresolved MBI (F3 / Shift+F3 for previous)")
+            self.next_unresolved_btn.clicked.connect(lambda: self.jump_next_unresolved(reverse=False))
+            filters.addWidget(self.next_unresolved_btn)
+
+            self.undo_btn = QtWidgets.QToolButton()
+            self.undo_btn.setIcon(QgsApplication.getThemeIcon("/mActionUndo.svg"))
+            self.undo_btn.setToolTip("Undo last selection or remark change (Ctrl+Z)")
+            self.undo_btn.clicked.connect(self.undo)
+            filters.addWidget(self.undo_btn)
+
+            self.redo_btn = QtWidgets.QToolButton()
+            self.redo_btn.setIcon(QgsApplication.getThemeIcon("/mActionRedo.svg"))
+            self.redo_btn.setToolTip("Redo last undone change (Ctrl+Y)")
+            self.redo_btn.clicked.connect(self.redo)
+            filters.addWidget(self.redo_btn)
 
             for icon, tip, slot in (
                 ("/mActionExpandTree.svg", "Expand all", lambda: self.tree.expandAll()),
@@ -556,6 +471,21 @@ def make_panel_class():
             self._copy_shortcut = QtWidgets.QShortcut(QKeySequence.Copy, self.tree)
             self._copy_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
             self._copy_shortcut.activated.connect(self.copy_selected_uuids)
+            self._undo_shortcut = QtWidgets.QShortcut(QKeySequence.Undo, self)
+            self._undo_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            self._undo_shortcut.activated.connect(self.undo)
+            self._redo_shortcut = QtWidgets.QShortcut(QKeySequence.Redo, self)
+            self._redo_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            self._redo_shortcut.activated.connect(self.redo)
+            self._redo_shortcut_y = QtWidgets.QShortcut(QKeySequence("Ctrl+Y"), self)
+            self._redo_shortcut_y.setContext(Qt.WidgetWithChildrenShortcut)
+            self._redo_shortcut_y.activated.connect(self.redo)
+            self._next_unres_shortcut = QtWidgets.QShortcut(QKeySequence("F3"), self)
+            self._next_unres_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            self._next_unres_shortcut.activated.connect(lambda: self.jump_next_unresolved(reverse=False))
+            self._prev_unres_shortcut = QtWidgets.QShortcut(QKeySequence("Shift+F3"), self)
+            self._prev_unres_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            self._prev_unres_shortcut.activated.connect(lambda: self.jump_next_unresolved(reverse=True))
             rl.addWidget(self.tree, 1)
 
             swatch = '<span style="background-color:{}; border:1px solid #999;">&nbsp;&nbsp;&nbsp;</span> {}'
@@ -595,6 +525,16 @@ def make_panel_class():
                 "You can edit this name before saving ('.gpkg' and '.csv' are added automatically).")
             self.filename_edit.textEdited.connect(self._on_filename_edited)
             fnrow.addWidget(self.filename_edit, 1)
+            fnrow.addWidget(QtWidgets.QLabel("Submitted by:"))
+            self.submitted_by_edit = QtWidgets.QLineEdit()
+            saved_submitter = QSettings().value("GMD_COProcessing/mbi_submitted_by", "", type=str) or ""
+            self.submitted_by_edit.setText(saved_submitter or _mbi_gsheet.default_submitted_by())
+            self.submitted_by_edit.setPlaceholderText("Mapper / PSO name")
+            self.submitted_by_edit.setMaximumWidth(180)
+            self.submitted_by_edit.setToolTip(
+                "Name recorded in the 'submitted_by' column when submitting to Google Sheets.")
+            self.submitted_by_edit.editingFinished.connect(self._save_submitted_by_pref)
+            fnrow.addWidget(self.submitted_by_edit)
             gf.addLayout(fnrow)
 
             trow = QtWidgets.QHBoxLayout()
@@ -630,10 +570,25 @@ def make_panel_class():
             gsrow.addWidget(self.gsheet_retry_btn)
             gf.addLayout(gsrow)
 
-            arow = QtWidgets.QHBoxLayout()
+            drow = QtWidgets.QHBoxLayout()
+            self.save_draft_btn = button("Save Draft", icon="file-down")
+            self.save_draft_btn.setToolTip(
+                "Save your in-progress selections and remarks to a draft file (.mbi_draft.json)\n"
+                "even if some MBIs are still unresolved, so you can resume later.")
+            self.save_draft_btn.clicked.connect(self.save_draft)
+            self.load_draft_btn = button("Resume Draft", icon="folder-open")
+            self.load_draft_btn.setToolTip(
+                "Load a saved .mbi_draft.json file to restore previous EA selections and remarks.")
+            self.load_draft_btn.clicked.connect(self.load_draft)
             self.reset_btn = button("Clear Selections", icon="rotate-ccw")
             self.reset_btn.setToolTip("Clear all EA selections and Remarks in the list.")
             self.reset_btn.clicked.connect(self.clear_choices)
+            drow.addWidget(self.save_draft_btn, 1)
+            drow.addWidget(self.load_draft_btn, 1)
+            drow.addWidget(self.reset_btn)
+            gf.addLayout(drow)
+
+            arow = QtWidgets.QHBoxLayout()
             self.save_btn = button("Save Results", role="primary", icon="save")
             self.save_btn.setToolTip(
                 "Save your work locally to a new GeoPackage (.gpkg) and CSV\n"
@@ -646,7 +601,6 @@ def make_panel_class():
                 "Uses your latest saved file automatically, or lets you pick a saved .gpkg file.")
             self.submit_btn.clicked.connect(self.submit_to_google_sheets)
 
-            arow.addWidget(self.reset_btn)
             arow.addWidget(self.save_btn, 1)
             arow.addWidget(self.submit_btn, 1)
             gf.addLayout(arow)
@@ -987,6 +941,9 @@ def make_panel_class():
         def _on_filename_edited(self, _text):
             self._filename_user_edited = True
 
+        def _save_submitted_by_pref(self):
+            QSettings().setValue("GMD_COProcessing/mbi_submitted_by", self.submitted_by_edit.text().strip())
+
         @staticmethod
         def _sanitize_file_stem(name):
             raw = (name or "").strip()
@@ -1050,8 +1007,11 @@ def make_panel_class():
             self.cancel_btn.setEnabled(self.running)
             self.clear_btn.setEnabled(not self.running and (has_hits or bool(self.log_box.toPlainText())))
             for w in (self.folder_widget, self.filename_edit, self.live_temp_check,
-                      self.map_view_combo, self.reset_btn):
+                      self.map_view_combo, self.reset_btn, self.save_draft_btn, self.load_draft_btn):
                 w.setEnabled(not self.running and has_hits)
+            self.undo_btn.setEnabled(not self.running and has_hits and self._history.can_undo)
+            self.redo_btn.setEnabled(not self.running and has_hits and self._history.can_redo)
+            self.next_unresolved_btn.setEnabled(not self.running and has_hits and not all_resolved)
             self.save_btn.setEnabled(not self.running and all_resolved and self.mbi_layer is not None)
             self.submit_btn.setEnabled(not self.running)
             if (self._last_saved_path and not self._has_unsaved_edits()
@@ -1068,7 +1028,8 @@ def make_panel_class():
             self.cancel_requested = False
             for w in (self.mbi_combo, self.selected_only, self.ea_list, self.btn_all, self.btn_none,
                       self.bgy_col_combo, self.ea_col_combo,
-                      self.tree, self.search_edit, self.view_combo, self.show_combo):
+                      self.tree, self.search_edit, self.view_combo, self.show_combo,
+                      self.level_combo, self.submitted_by_edit):
                 w.setEnabled(not busy)
             self.update_buttons()
 
@@ -1130,10 +1091,12 @@ def make_panel_class():
             self.ea_colors = {}
             self._saved_order = {}
             self._saved_remarks = {}
+            self._history.clear()
             self._last_saved_path = ""
             self._last_submitted_path = ""
             self._filename_user_edited = False
             self.filename_edit.clear()
+            self._populate_level_combo()
             self.mbi_fields = None
             self.mbi_layer_id = None
             self._embed_cuts_layer = None
@@ -1238,7 +1201,12 @@ def make_panel_class():
                     self.log("No valid MBI polygon features found.")
                     self.mbi_entries = {}
                     self.hits = {}
+                    self.mbi_order = {}
+                    self.mbi_rem = {}
+                    self.mbi_remarks = {}
+                    self._history.clear()
                     self.mbi_layer_id = mbi_layer.id()
+                    self._populate_level_combo()
                     self.rebuild_tree()
                     self.update_summary()
                     return
@@ -1340,11 +1308,13 @@ def make_panel_class():
                 self.mbi_remarks = {}
                 self._saved_order = {}
                 self._saved_remarks = {}
+                self._history.clear()
                 self._last_saved_path = ""
                 self._last_submitted_path = ""
                 self._filename_user_edited = False
                 self._embed_zoomed = False
                 self.filename_edit.setText(self._suggested_file_stem())
+                self._populate_level_combo()
                 self._assign_colors()
                 for k in {h.mbi_key for h in hits.values()}:
                     self._resolve_mbi(k)
@@ -1819,7 +1789,7 @@ def make_panel_class():
             self._painting = was
 
         # ──────────────── checkbox & multi-select ────────────────
-        def _apply_hit_coverage(self, hids, covered):
+        def _apply_hit_coverage(self, hids, covered, record_history=False):
             """Update ordered EA selections per MBI and re-cut along EA boundaries.
 
             - Checking an EA adds it to its MBI's selection order; the MBI is cut along that
@@ -1827,6 +1797,8 @@ def make_panel_class():
               same barangay or in another barangay / side of the same MBI.
             - Any other EA / side whose overlap is fully consumed by earlier picks becomes
               automatically Not covered."""
+            before_order = self._snapshot_order() if record_history else None
+            before_remarks = self._snapshot_remarks() if record_history else None
             touched_keys = set()
             for hid in hids:
                 h = self.hits.get(hid)
@@ -1843,12 +1815,68 @@ def make_panel_class():
                     if hid in order:
                         order.remove(hid)
                 touched_keys.add(mkey)
+            if record_history and self._snapshot_order() != before_order:
+                self._history.push(before_order, before_remarks)
             for mkey in touched_keys:
                 self._resolve_mbi(mkey)
             if self.live_temp_check.isChecked():
                 self._sync_temp_layer()
             if self.map_pane.isVisible():
                 self._refresh_embed_map(reset_extent=False)
+
+        def _populate_level_combo(self):
+            prev = self.level_combo.currentData() or ""
+            self.level_combo.blockSignals(True)
+            self.level_combo.clear()
+            self.level_combo.addItem("All Levels", "")
+            levels = sorted({
+                (e.mbi_level or "").strip()
+                for e in self.mbi_entries.values()
+                if e.hits and (e.mbi_level or "").strip()
+            })
+            for lv in levels:
+                self.level_combo.addItem(lv, lv)
+            idx = self.level_combo.findData(prev)
+            self.level_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            self.level_combo.setVisible(len(levels) > 0)
+            self.level_combo.blockSignals(False)
+
+        def _push_history(self):
+            self._history.push(self.mbi_order, self.mbi_remarks)
+
+        def _restore_snapshot(self, order_snap, remarks_snap):
+            all_keys = {h.mbi_key for h in self.hits.values()}
+            self.mbi_order = {k: list(v) for k, v in order_snap.items() if k in all_keys and v}
+            self.mbi_remarks = {k: v for k, v in remarks_snap.items() if k in all_keys and v}
+            for mkey in all_keys:
+                self._resolve_mbi(mkey)
+            if self.live_temp_check.isChecked():
+                self._sync_temp_layer()
+            if self.map_pane.isVisible():
+                self._refresh_embed_map(reset_extent=False)
+            self._refresh_all_paint()
+            self.update_summary()
+            self.update_buttons()
+            self.apply_filter()
+            self.on_selection_changed()
+
+        def undo(self):
+            if self.running or not self.hits or not self._history.can_undo:
+                return
+            snap = self._history.undo(self.mbi_order, self.mbi_remarks)
+            if snap is None:
+                return
+            self._restore_snapshot(*snap)
+            self.log("Undid last change.")
+
+        def redo(self):
+            if self.running or not self.hits or not self._history.can_redo:
+                return
+            snap = self._history.redo(self.mbi_order, self.mbi_remarks)
+            if snap is None:
+                return
+            self._restore_snapshot(*snap)
+            self.log("Redid change.")
 
         def on_item_changed(self, item, column):
             if self._painting or column != COL_ITEM:
@@ -1857,14 +1885,14 @@ def make_panel_class():
             if not hids:
                 return
             new_val = item.checkState(COL_ITEM) == Qt.Checked
-            self._apply_hit_coverage(hids, new_val)
+            self._apply_hit_coverage(hids, new_val, record_history=True)
             self._refresh_all_paint()
             self.update_summary()
             self.update_buttons()
             self.on_selection_changed()
 
         def set_all_covered(self, covered):
-            self._apply_hit_coverage(list(self.hits.keys()), covered)
+            self._apply_hit_coverage(list(self.hits.keys()), covered, record_history=True)
             self._refresh_all_paint()
             self.update_summary()
             self.update_buttons()
@@ -1874,7 +1902,9 @@ def make_panel_class():
             hids = []
             for it in items:
                 hids.extend(it.data(COL_ITEM, ROLE_HIDS) or ())
-            self._apply_hit_coverage(hids, covered)
+            if not hids:
+                return
+            self._apply_hit_coverage(hids, covered, record_history=True)
             self._refresh_all_paint()
             self.update_summary()
             self.update_buttons()
@@ -1908,15 +1938,29 @@ def make_panel_class():
         def apply_filter(self, *_args):
             q = self.search_edit.text().strip().lower()
             show = self.show_combo.currentData() or "all"
+            want_level = self.level_combo.currentData() or ""
             for i in range(self.tree.topLevelItemCount()):
                 top = self.tree.topLevelItem(i)
                 hids = top.data(COL_ITEM, ROLE_HIDS) or ()
                 cov_n = sum(1 for hid in hids if self.hits[hid].covered)
                 mkeys = {self.hits[hid].mbi_key for hid in hids}
                 has_rem = any(bool((self.mbi_remarks.get(k) or "").strip()) for k in mkeys)
+                if want_level:
+                    levels = {(self.hits[hid].mbi_level or "").strip() for hid in hids}
+                    if want_level not in levels:
+                        top.setHidden(True)
+                        continue
                 if show == "covered" and cov_n == 0:
                     top.setHidden(True)
                     continue
+                if show == "partial":
+                    has_rem_geom = any(
+                        (self.mbi_rem.get(k, (None, 0.0, 0.0))[1] or 0.0) > SLIVER_M2
+                        for k in mkeys
+                    )
+                    if cov_n == 0 or not has_rem_geom:
+                        top.setHidden(True)
+                        continue
                 if show == "unresolved" and (cov_n > 0 or has_rem):
                     top.setHidden(True)
                     continue
@@ -1934,6 +1978,55 @@ def make_panel_class():
                     top.setHidden(q not in text)
                 else:
                     top.setHidden(False)
+
+        def jump_next_unresolved(self, reverse=False):
+            """Select, scroll to, and zoom to the next (or previous) unresolved MBI."""
+            if self.running or not self.hits:
+                return
+            n = self.tree.topLevelItemCount()
+            if n == 0:
+                return
+
+            def _is_unresolved_top(top):
+                hids = top.data(COL_ITEM, ROLE_HIDS) or ()
+                if not hids:
+                    return False
+                if any(self.hits[hid].covered for hid in hids):
+                    return False
+                mkeys = {self.hits[hid].mbi_key for hid in hids}
+                return not any(bool((self.mbi_remarks.get(k) or "").strip()) for k in mkeys)
+
+            # Find current top-level row index
+            cur = self.tree.currentItem()
+            while cur is not None and cur.parent() is not None:
+                cur = cur.parent()
+            start = self.tree.indexOfTopLevelItem(cur) if cur is not None else -1
+
+            step = -1 if reverse else 1
+            indices = [((start + step * (k + 1)) % n) for k in range(n)]
+            target = None
+            for idx in indices:
+                top = self.tree.topLevelItem(idx)
+                if not top.isHidden() and _is_unresolved_top(top):
+                    target = top
+                    break
+            if target is None:
+                # Check if an unresolved item exists but is hidden by current filter
+                for idx in indices:
+                    top = self.tree.topLevelItem(idx)
+                    if _is_unresolved_top(top):
+                        top.setHidden(False)
+                        target = top
+                        break
+            if target is None:
+                self.log("All loaded MBIs are already resolved!")
+                return
+
+            self.tree.clearSelection()
+            target.setSelected(True)
+            self.tree.setCurrentItem(target)
+            self.tree.scrollToItem(target, QtWidgets.QAbstractItemView.PositionAtCenter)
+            self.zoom_to_selection()
 
         def update_summary(self):
             if not self.hits:
@@ -2307,11 +2400,45 @@ def make_panel_class():
                 if len(keys) == 1
                 else f"Enter remarks for {len(keys):,} selected MBI(s):"
             )
-            text, ok = QtWidgets.QInputDialog.getText(
-                self, "MBI Remarks", prompt, QtWidgets.QLineEdit.Normal, current)
-            if not ok:
+            dlg = QtWidgets.QDialog(self)
+            dlg.setWindowTitle("MBI Remarks")
+            dlg.setMinimumWidth(440)
+            vlay = QtWidgets.QVBoxLayout(dlg)
+            vlay.addWidget(QtWidgets.QLabel(prompt))
+
+            preset_row = QtWidgets.QHBoxLayout()
+            preset_row.addWidget(QtWidgets.QLabel("Preset:"))
+            preset_combo = QtWidgets.QComboBox()
+            preset_combo.addItem("— Choose a standard remark —", "")
+            for p in REMARKS_PRESETS:
+                preset_combo.addItem(p, p)
+            preset_row.addWidget(preset_combo, 1)
+            vlay.addLayout(preset_row)
+
+            edit = QtWidgets.QLineEdit(current)
+            edit.setPlaceholderText("Type custom remarks or pick a preset above…")
+            edit.setClearButtonEnabled(True)
+            vlay.addWidget(edit)
+
+            def _apply_preset(idx):
+                val = preset_combo.itemData(idx) or ""
+                if val:
+                    edit.setText(val)
+                    edit.setFocus()
+
+            preset_combo.currentIndexChanged.connect(_apply_preset)
+
+            btns = QtWidgets.QDialogButtonBox(
+                QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
+            )
+            btns.accepted.connect(dlg.accept)
+            btns.rejected.connect(dlg.reject)
+            vlay.addWidget(btns)
+
+            if dlg.exec_() != QtWidgets.QDialog.Accepted:
                 return
-            cleaned = text.strip()
+            cleaned = edit.text().strip()
+            self._push_history()
             for mk in keys:
                 if cleaned:
                     self.mbi_remarks[mk] = cleaned
@@ -2330,6 +2457,7 @@ def make_panel_class():
             keys = self._mbi_keys_for_items(items)
             if not keys:
                 return
+            self._push_history()
             for mk in keys:
                 self.mbi_remarks.pop(mk, None)
             if self.live_temp_check.isChecked():
@@ -2842,9 +2970,114 @@ def make_panel_class():
                 return
             if not self._confirm_save_or_discard("clearing all choices"):
                 return
+            self._push_history()
             self.mbi_remarks = {}
-            self.set_all_covered(False)
+            self._apply_hit_coverage(list(self.hits.keys()), False)
+            self._refresh_all_paint()
+            self.update_summary()
+            self.update_buttons()
+            self.apply_filter()
+            self.on_selection_changed()
             self.log("Cleared all EA selections and remarks.")
+
+        def save_draft(self):
+            """Save current EA selections and remarks to a .mbi_draft.json file so work can
+            be resumed later even when some MBIs are still unresolved."""
+            if self.running or not self.hits:
+                return
+            file_stem = self._sanitize_file_stem(
+                self.filename_edit.text().strip() or self._suggested_file_stem()
+            )
+            folder = self.folder_widget.filePath().strip()
+            default_path = os.path.join(folder or "", f"{file_stem}{DRAFT_EXTENSION}")
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(
+                self, "Save Draft", default_path, f"MBI Draft (*{DRAFT_EXTENSION});;JSON (*.json)",
+            )
+            if not path:
+                return
+            if not path.lower().endswith(".json"):
+                path += DRAFT_EXTENSION
+            try:
+                layer = self.mbi_layer
+                draft = _model.serialize_draft(
+                    self.mbi_order, self.mbi_remarks, self.hits,
+                    mbi_layer_name=layer.name() if layer is not None else "",
+                    filename=file_stem,
+                    folder=folder,
+                )
+                _model.save_draft_file(path, draft)
+                n_sel = sum(len(v) for v in draft["selections"].values())
+                n_rem = len(draft["remarks"])
+                self.log(f"Saved draft: {path} ({n_sel:,} EA pick(s), {n_rem:,} remark(s))")
+                QtWidgets.QMessageBox.information(
+                    self, DIALOG_TITLE,
+                    f"Draft saved:\n{os.path.basename(path)}\n\n"
+                    f"• {n_sel:,} EA selection(s)\n"
+                    f"• {n_rem:,} MBI remark(s)\n\n"
+                    "Load the same MBI & EA layers later and click 'Resume Draft' to continue.",
+                )
+            except Exception as exc:
+                self.log(f"ERROR saving draft: {exc}")
+                QtWidgets.QMessageBox.critical(self, DIALOG_TITLE, f"Could not save draft:\n{exc}")
+
+        def load_draft(self):
+            """Restore EA selections and remarks from a saved .mbi_draft.json file."""
+            if self.running or not self.hits:
+                return
+            start_dir = self.folder_widget.filePath().strip() or ""
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(
+                self, "Resume Saved Draft", start_dir, f"MBI Draft (*{DRAFT_EXTENSION});;JSON (*.json)",
+            )
+            if not path:
+                return
+            try:
+                draft = _model.load_draft_file(path)
+                valid_keys = {h.mbi_key for h in self.hits.values()}
+                new_order, new_remarks, stats = _model.match_draft_to_hits(draft, self.hits, valid_keys)
+                self._push_history()
+                self._restore_snapshot(new_order, new_remarks)
+                if draft.get("folder") and os.path.isdir(draft["folder"]) and not self.folder_widget.filePath().strip():
+                    self.folder_widget.setFilePath(draft["folder"])
+                if draft.get("filename") and not self._filename_user_edited:
+                    self.filename_edit.setText(draft["filename"])
+                missed_note = ""
+                if stats["missed_picks"] or stats["missed_remarks"]:
+                    missed_note = (
+                        f"\n\nSkipped (not found in currently loaded layers): "
+                        f"{stats['missed_picks']:,} EA pick(s), {stats['missed_remarks']:,} remark(s)."
+                    )
+                self.log(
+                    f"Resumed draft '{os.path.basename(path)}': "
+                    f"{stats['matched_picks']:,} EA pick(s), {stats['matched_remarks']:,} remark(s)."
+                )
+                QtWidgets.QMessageBox.information(
+                    self, DIALOG_TITLE,
+                    f"Resumed draft '{os.path.basename(path)}':\n\n"
+                    f"• Restored {stats['matched_picks']:,} EA selection(s)\n"
+                    f"• Restored {stats['matched_remarks']:,} MBI remark(s)"
+                    + missed_note,
+                )
+            except Exception as exc:
+                self.log(f"ERROR loading draft: {exc}")
+                QtWidgets.QMessageBox.critical(self, DIALOG_TITLE, f"Could not load draft:\n{exc}")
+
+        def _confirm_geocode_qa(self, rows, action_label):
+            """Warn if any row has a blank or non-14-digit old_geocode / geocode.
+            Returns True to proceed, False to cancel."""
+            warnings = _model.validate_geocodes_in_rows(rows)
+            if not warnings:
+                return True
+            msg = (
+                "Geocode QA Check found potential issues:\n\n• "
+                + "\n• ".join(warnings)
+                + f"\n\nDo you want to proceed with {action_label} anyway?"
+            )
+            ans = QtWidgets.QMessageBox.warning(
+                self, f"{DIALOG_TITLE} — Geocode QA", msg,
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.Cancel,
+                QtWidgets.QMessageBox.Cancel,
+            )
+            return ans == QtWidgets.QMessageBox.Yes
 
         def _update_pending_gsheet_ui(self):
             n_batches, n_rows = _mbi_gsheet.pending_counts()
@@ -2946,10 +3179,16 @@ def make_panel_class():
                     self, DIALOG_TITLE, f"Could not open '{file_name}' as a valid GeoPackage layer.")
                 return
 
-            rows = _mbi_gsheet.build_rows_from_layer(src_layer)
+            submitter = self.submitted_by_edit.text().strip() or _mbi_gsheet.default_submitted_by()
+            self._save_submitted_by_pref()
+            rows = _mbi_gsheet.build_rows_from_layer(
+                src_layer, submitted_by=submitter, source_file=file_name
+            )
             if not rows:
                 QtWidgets.QMessageBox.information(
                     self, DIALOG_TITLE, f"'{file_name}' has no rows to submit.")
+                return
+            if not self._confirm_geocode_qa(rows, "submitting to Google Sheets"):
                 return
 
             # Duplicate-submission protection (checks both already-submitted history & pending queue)
@@ -3085,6 +3324,9 @@ def make_panel_class():
                 cuts_layer = self._build_clipped_layer(
                     layer.crs(), name=file_stem, for_save=True, saved_at=saved_at
                 )
+                qa_rows = _mbi_gsheet.build_rows_from_layer(cuts_layer)
+                if not self._confirm_geocode_qa(qa_rows, "saving"):
+                    return False
                 opts = QgsVectorFileWriter.SaveVectorOptions()
                 opts.driverName = "GPKG"
                 opts.layerName = file_stem
