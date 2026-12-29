@@ -52,6 +52,9 @@ EA_GEOCODE_CANDIDATES = ["ea_geocode", "geocode", "ea_geo"]
 PROV_CODE_CANDIDATES = ["prov_code", "province_code", "provcode", "psgc_prov"]
 REGION_COLUMN_CANDIDATES = ["region", "reg_name", "region_name", "reg", "reg_code"]
 PROVINCE_COLUMN_CANDIDATES = ["province", "prov_name", "province_name", "prov", "prov_code"]
+CITY_MUN_COLUMN_CANDIDATES = [
+    "city_mun", "citymun", "mun_name", "city_mun_name", "municipality", "city", "mun", "mun_code",
+]
 
 ASSIGNED_BGY_FIELD = "assigned_bgy"
 ASSIGNED_EA_FIELD = "assigned_ea"
@@ -82,7 +85,7 @@ class IntersectionHit:
     __slots__ = (
         "hit_id", "mbi_fid", "mbi_uuid", "mbi_type", "mbi_level", "mbi_area",
         "ea_uid", "ea_layer_id", "ea_layer_name", "ea_fid",
-        "region_val", "province_val", "prov_code", "bgy_val", "ea_val", "ea_geocode",
+        "region_val", "province_val", "city_mun_val", "prov_code", "bgy_val", "ea_val", "ea_geocode",
         "inter_geom", "inter_area", "ea_geom",
         "covered", "kept_geom", "kept_area", "avail_geom", "avail_area",
         "cut_not_cov_geom", "cut_not_cov_area", "can_pick",
@@ -91,7 +94,7 @@ class IntersectionHit:
     def __init__(self, hit_id, mbi_fid, mbi_uuid, mbi_type, mbi_level, mbi_area,
                  ea_uid, ea_layer_id, ea_layer_name, ea_fid,
                  bgy_val, ea_val, inter_geom, inter_area, ea_geom,
-                 region_val="", province_val="", prov_code="", ea_geocode=""):
+                 region_val="", province_val="", city_mun_val="", prov_code="", ea_geocode=""):
         self.hit_id = hit_id
         self.mbi_fid = mbi_fid
         self.mbi_uuid = mbi_uuid
@@ -104,6 +107,7 @@ class IntersectionHit:
         self.ea_fid = ea_fid
         self.region_val = region_val or "(No Region)"
         self.province_val = province_val or "(No Province)"
+        self.city_mun_val = city_mun_val or "(No City/Mun)"
         self.prov_code = prov_code or ""
         self.bgy_val = bgy_val
         self.ea_val = ea_val
@@ -145,10 +149,10 @@ class MBIEntry:
     """One unique MBI (grouped by case_uuid when present; tracks all backing feature IDs)."""
 
     __slots__ = ("fid", "uuid", "mbi_type", "mbi_level", "side_name", "region", "province",
-                 "prov_code", "geocode", "geom", "area", "hits", "all_fids", "fid_bgy", "fid_attrs")
+                 "city_mun", "prov_code", "geocode", "geom", "area", "hits", "all_fids", "fid_bgy", "fid_attrs")
 
     def __init__(self, fid, uuid, mbi_type, mbi_level, side_name, geom, area,
-                 region="", province="", prov_code="", geocode=""):
+                 region="", province="", city_mun="", prov_code="", geocode=""):
         self.fid = fid
         self.uuid = uuid
         self.mbi_type = mbi_type
@@ -156,6 +160,7 @@ class MBIEntry:
         self.side_name = side_name
         self.region = region
         self.province = province
+        self.city_mun = city_mun
         self.prov_code = prov_code
         self.geocode = geocode
         self.geom = geom
@@ -488,10 +493,10 @@ def make_panel_class():
 
             self.view_combo = QtWidgets.QComboBox()
             self.view_combo.addItem("By MBI → Barangay → EA", "mbi")
-            self.view_combo.addItem("By MBI → Region → Province → Barangay → EA", "mbi_region")
-            self.view_combo.addItem("By MBI → Province → Barangay → EA", "mbi_province")
-            self.view_combo.addItem("By Barangay → EA", "bgy")
-            self.view_combo.setToolTip("Switch how intersecting Regions, Provinces, Barangays and EAs are grouped.")
+            self.view_combo.addItem("By MBI → City/Mun → Barangay → EA", "mbi_citymun")
+            self.view_combo.addItem("By MBI → Province → City/Mun → Barangay → EA", "mbi_province")
+            self.view_combo.addItem("By MBI → Region → Province → City/Mun → Barangay → EA", "mbi_region")
+            self.view_combo.setToolTip("Switch how intersecting Regions, Provinces, City/Muns, Barangays and EAs are grouped.")
             self.view_combo.currentIndexChanged.connect(self.rebuild_tree)
             filters.addWidget(self.view_combo)
 
@@ -1186,6 +1191,7 @@ def make_panel_class():
                 uuid_field = _pick_field(mbi_layer, [MBI_CASE_UUID, "map_uuid", "uuid"])
                 mbi_reg_f = _pick_field(mbi_layer, REGION_COLUMN_CANDIDATES)
                 mbi_prov_f = _pick_field(mbi_layer, PROVINCE_COLUMN_CANDIDATES)
+                mbi_city_f = _pick_field(mbi_layer, CITY_MUN_COLUMN_CANDIDATES)
                 mbi_prov_code_f = _pick_field(mbi_layer, PROV_CODE_CANDIDATES)
                 for idx, feat in enumerate(mbi_layer.getFeatures(req)):
                     if idx % 100 == 0:
@@ -1202,9 +1208,10 @@ def make_panel_class():
                     mbi_level = _text(feat, MBI_LEVEL)
                     mbi_reg = _text(feat, mbi_reg_f) if mbi_reg_f else ""
                     mbi_prov = _text(feat, mbi_prov_f) if mbi_prov_f else ""
+                    mbi_city = _text(feat, mbi_city_f) if mbi_city_f else ""
                     mbi_prov_code = _text(feat, mbi_prov_code_f) if mbi_prov_code_f else ""
                     side_bgy = _text(feat, MBI_BARANGAY)
-                    side_city = _text(feat, MBI_CITY_MUN)
+                    side_city = _text(feat, MBI_CITY_MUN) or mbi_city
                     side_geo = _text(feat, MBI_GEOCODE)
                     side_name = ", ".join(p for p in (side_bgy, side_city) if p) or side_geo
                     row_bgy_key = side_bgy or side_geo
@@ -1219,7 +1226,7 @@ def make_panel_class():
                     area = _area(g, self.da)
                     entry = MBIEntry(
                         feat.id(), uuid, mbi_type, mbi_level, side_name, g, area,
-                        region=mbi_reg, province=mbi_prov,
+                        region=mbi_reg, province=mbi_prov, city_mun=side_city,
                         prov_code=mbi_prov_code, geocode=side_geo)
                     entry.fid_bgy[feat.id()] = row_bgy_key
                     entry.fid_attrs[feat.id()] = list(feat.attributes())
@@ -1254,11 +1261,12 @@ def make_panel_class():
                     ea_geo_f = _pick_field(layer, EA_GEOCODE_CANDIDATES)
                     reg_f = _pick_field(layer, REGION_COLUMN_CANDIDATES)
                     prov_f = _pick_field(layer, PROVINCE_COLUMN_CANDIDATES)
+                    city_f = _pick_field(layer, CITY_MUN_COLUMN_CANDIDATES)
                     prov_code_f = _pick_field(layer, PROV_CODE_CANDIDATES)
                     xform = QgsCoordinateTransform(layer.crs(), mbi_layer.crs(), prj)
                     need_transform = layer.crs() != mbi_layer.crs()
                     attr_names = list(dict.fromkeys(
-                        f for f in (bgy_f, ea_f, ea_geo_f, reg_f, prov_f, prov_code_f) if f))
+                        f for f in (bgy_f, ea_f, ea_geo_f, reg_f, prov_f, city_f, prov_code_f) if f))
                     ea_req = QgsFeatureRequest().setSubsetOfAttributes(attr_names, layer.fields())
                     for feat in layer.getFeatures(ea_req):
                         if done % 250 == 0:
@@ -1283,6 +1291,7 @@ def make_panel_class():
                         ea_geo = _text(feat, ea_geo_f) if ea_geo_f else ""
                         ea_reg = _text(feat, reg_f) if reg_f else ""
                         ea_prov = _text(feat, prov_f) if prov_f else ""
+                        ea_city = _text(feat, city_f) if city_f else ""
                         ea_prov_code = _text(feat, prov_code_f) if prov_code_f else ""
                         bgy_display = bgy_val or "(No Barangay)"
                         ea_display = ea_val or f"EA #{feat.id()}"
@@ -1315,6 +1324,7 @@ def make_panel_class():
                                 ea_geom=eg,
                                 region_val=ea_reg or entry.region,
                                 province_val=ea_prov or entry.province,
+                                city_mun_val=ea_city or entry.city_mun,
                                 prov_code=ea_prov_code or entry.prov_code,
                                 ea_geocode=ea_geo,
                             )
@@ -1369,10 +1379,7 @@ def make_panel_class():
             self.tree.clear()
 
             mode = self.view_combo.currentData() or "mbi"
-            if mode in ("mbi", "mbi_region", "mbi_province"):
-                self._populate_by_mbi(mode)
-            else:
-                self._populate_by_bgy()
+            self._populate_by_mbi(mode)
 
             self.tree.setSortingEnabled(True)
             self.tree.expandAll()
@@ -1395,7 +1402,7 @@ def make_panel_class():
             return it
 
         def _add_mbi_bgy_children(self, parent, entry, hits):
-            """Populate Barangay → EA nodes under an MBI, Region, or Province node."""
+            """Populate Barangay → EA nodes under an MBI, City/Mun, Province, or Region node."""
             by_bgy = {}
             for h in hits:
                 by_bgy.setdefault(h.bgy_val, []).append(h)
@@ -1407,15 +1414,58 @@ def make_panel_class():
                     f"{len(b_hits)} EA{'s' if len(b_hits) != 1 else ''}",
                     0.0, None,
                     "bgy", b_hids,
-                    f"{entry.label} {bgy_name} " + " ".join(f"{h.region_val} {h.province_val} {h.ea_val}" for h in b_hits),
+                    f"{entry.label} {bgy_name} " + " ".join(
+                        f"{h.region_val} {h.province_val} {h.city_mun_val} {h.ea_val}" for h in b_hits
+                    ),
                 )
                 for h in b_hits:
                     self._make_item(
                         b_item, h.ea_val, h.bgy_val, h.ea_val,
                         h.inter_area, h.share,
                         "hit", (h.hit_id,),
-                        f"{entry.label} {h.region_val} {h.province_val} {h.bgy_val} {h.ea_val}",
+                        f"{entry.label} {h.region_val} {h.province_val} {h.city_mun_val} {h.bgy_val} {h.ea_val}",
                     )
+
+        def _add_mbi_citymun_children(self, parent, entry, hits):
+            """Populate City/Mun → Barangay → EA nodes."""
+            by_city = {}
+            for h in hits:
+                by_city.setdefault(h.city_mun_val, []).append(h)
+            for city_name in sorted(by_city.keys()):
+                c_hits = by_city[city_name]
+                c_bgys = {h.bgy_val for h in c_hits}
+                c_item = self._make_item(
+                    parent, city_name,
+                    f"{len(c_bgys)} barangay{'s' if len(c_bgys) != 1 else ''}",
+                    f"{len(c_hits)} EA{'s' if len(c_hits) != 1 else ''}",
+                    0.0, None,
+                    "city_mun", [h.hit_id for h in c_hits],
+                    f"{entry.label} {city_name} " + " ".join(
+                        f"{h.region_val} {h.province_val} {h.bgy_val} {h.ea_val}" for h in c_hits
+                    ),
+                )
+                self._add_mbi_bgy_children(c_item, entry, c_hits)
+
+        def _add_mbi_province_children(self, parent, entry, hits):
+            """Populate Province → City/Mun → Barangay → EA nodes."""
+            by_prov = {}
+            for h in hits:
+                by_prov.setdefault(h.province_val, []).append(h)
+            for prov_name in sorted(by_prov.keys()):
+                p_hits = by_prov[prov_name]
+                p_cities = {h.city_mun_val for h in p_hits}
+                p_bgys = {h.bgy_val for h in p_hits}
+                p_item = self._make_item(
+                    parent, prov_name,
+                    f"{len(p_cities)} city/mun · {len(p_bgys)} bgy",
+                    f"{len(p_hits)} EA{'s' if len(p_hits) != 1 else ''}",
+                    0.0, None,
+                    "province", [h.hit_id for h in p_hits],
+                    f"{entry.label} {prov_name} " + " ".join(
+                        f"{h.region_val} {h.city_mun_val} {h.bgy_val} {h.ea_val}" for h in p_hits
+                    ),
+                )
+                self._add_mbi_citymun_children(p_item, entry, p_hits)
 
         def _populate_by_mbi(self, mode="mbi"):
             entries = [e for e in self.mbi_entries.values() if e.hits]
@@ -1425,7 +1475,7 @@ def make_panel_class():
                 bgy_names = sorted({h.bgy_val for h in entry.hits})
                 search_mbi = " ".join(
                     [entry.label, entry.uuid, entry.mbi_type]
-                    + [f"{h.region_val} {h.province_val} {h.bgy_val} {h.ea_val}" for h in entry.hits]
+                    + [f"{h.region_val} {h.province_val} {h.city_mun_val} {h.bgy_val} {h.ea_val}" for h in entry.hits]
                 )
                 top = self._make_item(
                     None, entry.label,
@@ -1442,47 +1492,26 @@ def make_panel_class():
                 if mode == "mbi_region":
                     by_reg = {}
                     for h in entry.hits:
-                        by_reg.setdefault(h.region_val, {}).setdefault(h.province_val, []).append(h)
+                        by_reg.setdefault(h.region_val, []).append(h)
                     for reg_name in sorted(by_reg.keys()):
-                        prov_map = by_reg[reg_name]
-                        r_hits = [h for hs in prov_map.values() for h in hs]
+                        r_hits = by_reg[reg_name]
+                        r_provs = {h.province_val for h in r_hits}
                         r_bgys = {h.bgy_val for h in r_hits}
                         r_item = self._make_item(
                             top, reg_name,
-                            f"{len(prov_map)} province{'s' if len(prov_map) != 1 else ''} · {len(r_bgys)} bgy",
+                            f"{len(r_provs)} province{'s' if len(r_provs) != 1 else ''} · {len(r_bgys)} bgy",
                             f"{len(r_hits)} EA{'s' if len(r_hits) != 1 else ''}",
                             0.0, None,
                             "region", [h.hit_id for h in r_hits],
-                            f"{entry.label} {reg_name} " + " ".join(f"{h.province_val} {h.bgy_val} {h.ea_val}" for h in r_hits),
+                            f"{entry.label} {reg_name} " + " ".join(
+                                f"{h.province_val} {h.city_mun_val} {h.bgy_val} {h.ea_val}" for h in r_hits
+                            ),
                         )
-                        for prov_name in sorted(prov_map.keys()):
-                            p_hits = prov_map[prov_name]
-                            p_bgys = {h.bgy_val for h in p_hits}
-                            p_item = self._make_item(
-                                r_item, prov_name,
-                                f"{len(p_bgys)} barangay{'s' if len(p_bgys) != 1 else ''}",
-                                f"{len(p_hits)} EA{'s' if len(p_hits) != 1 else ''}",
-                                0.0, None,
-                                "province", [h.hit_id for h in p_hits],
-                                f"{entry.label} {reg_name} {prov_name} " + " ".join(f"{h.bgy_val} {h.ea_val}" for h in p_hits),
-                            )
-                            self._add_mbi_bgy_children(p_item, entry, p_hits)
+                        self._add_mbi_province_children(r_item, entry, r_hits)
                 elif mode == "mbi_province":
-                    by_prov = {}
-                    for h in entry.hits:
-                        by_prov.setdefault(h.province_val, []).append(h)
-                    for prov_name in sorted(by_prov.keys()):
-                        p_hits = by_prov[prov_name]
-                        p_bgys = {h.bgy_val for h in p_hits}
-                        p_item = self._make_item(
-                            top, prov_name,
-                            f"{len(p_bgys)} barangay{'s' if len(p_bgys) != 1 else ''}",
-                            f"{len(p_hits)} EA{'s' if len(p_hits) != 1 else ''}",
-                            0.0, None,
-                            "province", [h.hit_id for h in p_hits],
-                            f"{entry.label} {prov_name} " + " ".join(f"{h.region_val} {h.bgy_val} {h.ea_val}" for h in p_hits),
-                        )
-                        self._add_mbi_bgy_children(p_item, entry, p_hits)
+                    self._add_mbi_province_children(top, entry, entry.hits)
+                elif mode == "mbi_citymun":
+                    self._add_mbi_citymun_children(top, entry, entry.hits)
                 else:
                     self._add_mbi_bgy_children(top, entry, entry.hits)
 
